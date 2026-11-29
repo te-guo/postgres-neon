@@ -1181,6 +1181,9 @@ XLogInsertRecord(XLogRecData *rdata,
 		 * All the record data, including the header, is now ready to be
 		 * inserted. Copy the record in the space reserved.
 		 */
+		if (dm_track_wal_hook)
+			DMTrackInsertedRecord(rechdr->xl_rmid, rechdr->xl_info, StartPos, EndPos);
+
 		CopyXLogRecordToWAL(rechdr->xl_tot_len, isLogSwitch, rdata,
 							StartPos, EndPos);
 
@@ -7822,6 +7825,26 @@ StartupXLOG(void)
 
 				/* Now apply the WAL record itself */
 				RmgrTable[record->xl_rmid].rm_redo(xlogreader);
+				if (dm_track_wal_hook)
+				{
+					DMWALBlock blocks[XLR_MAX_BLOCK_ID + 1];
+					int nblocks = 0;
+
+					for (int id = 0; id <= xlogreader->max_block_id; id++)
+					{
+						DMWALBlock *b = &blocks[nblocks];
+
+						if (XLogRecGetBlockTag(xlogreader, id, &b->rnode,
+											   &b->forknum, &b->blkno))
+						{
+							b->id = id;
+							nblocks++;
+						}
+					}
+					dm_track_wal_hook(record->xl_rmid, record->xl_info,
+									  XLogRecGetData(xlogreader), blocks, nblocks,
+									  xlogreader->ReadRecPtr, xlogreader->EndRecPtr);
+				}
 
 				/*
 				 * After redo, check whether the backup pages associated with
@@ -12471,6 +12494,22 @@ GetXLogInsertRecPtr(void)
 	SpinLockRelease(&Insert->insertpos_lck);
 
 	return XLogBytePosToRecPtr(current_bytepos);
+}
+
+/* Sample a record end, then wait for inserters to publish its PVT entries. */
+XLogRecPtr
+DMPVTInsertTarget(void)
+{
+	XLogCtlInsert *insert = &XLogCtl->Insert;
+	uint64 bytepos;
+	XLogRecPtr end;
+
+	SpinLockAcquire(&insert->insertpos_lck);
+	bytepos = insert->CurrBytePos;
+	SpinLockRelease(&insert->insertpos_lck);
+	end = XLogBytePosToEndRecPtr(bytepos);
+	WaitXLogInsertionsToFinish(end);
+	return end;
 }
 
 /*

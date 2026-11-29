@@ -24,3 +24,5 @@ OBJS = \
 	visibilitymap.o
 
 include $(top_srcdir)/src/backend/common.mk
+
+heapam.o: $(srcdir)/dm_heap_xlog_idx.c $(top_srcdir)/src/include/access/dm_page_redo.h $(top_srcdir)/src/include/access/dm_vm.h

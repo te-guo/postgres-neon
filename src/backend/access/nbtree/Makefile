@@ -26,3 +26,5 @@ OBJS = \
 	nbtxlog.o
 
 include $(top_srcdir)/src/backend/common.mk
+
+nbtxlog.o: $(srcdir)/dm_nbtxlog_idx.c $(top_srcdir)/src/include/access/dm_page_redo.h

@@ -63,3 +63,5 @@ OBJS = \
 	view.o
 
 include $(top_srcdir)/src/backend/common.mk
+
+sequence.o: $(srcdir)/dm_sequence_xlog_idx.c $(top_srcdir)/src/include/access/dm_page_redo.h

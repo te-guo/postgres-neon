@@ -26,3 +26,5 @@ OBJS = \
 	spgxlog.o
 
 include $(top_srcdir)/src/backend/common.mk
+
+spgxlog.o: $(srcdir)/dm_spgxlog_idx.c $(top_srcdir)/src/include/access/dm_page_redo.h

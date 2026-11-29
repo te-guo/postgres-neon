@@ -57,6 +57,10 @@
 #include "replication/walsender.h"
 
 
+read_buffer_hook_type read_buffer_hook = NULL;
+buffer_read_stats_hook_type buffer_read_stats_hook = NULL;
+dm_fill_buffer_hook_type dm_fill_buffer_hook = NULL;
+
 /* Note: these two macros only work on shared buffers, not local ones! */
 #define BufHdrGetBlock(bufHdr)	((Block) (BufferBlocks + ((Size) (bufHdr)->buf_id) * BLCKSZ))
 #define BufferGetLSN(bufHdr)	(PageGetLSN(BufHdrGetBlock(bufHdr)))
@@ -464,7 +468,7 @@ ForgetPrivateRefCountEntry(PrivateRefCountEntry *ref)
 static Buffer ReadBuffer_common(SMgrRelation reln, char relpersistence,
 								ForkNumber forkNum, BlockNumber blockNum,
 								ReadBufferMode mode, BufferAccessStrategy strategy,
-								bool *hit);
+								int *hit);
 static bool PinBuffer(BufferDesc *buf, BufferAccessStrategy strategy);
 static void PinBuffer_Locked(BufferDesc *buf);
 static void UnpinBuffer(BufferDesc *buf, bool fixOwner);
@@ -755,8 +759,9 @@ Buffer
 ReadBufferExtended(Relation reln, ForkNumber forkNum, BlockNumber blockNum,
 				   ReadBufferMode mode, BufferAccessStrategy strategy)
 {
-	bool		hit;
+	int			hit;
 	Buffer		buf;
+	instr_time stats_start, stats_time;
 
 	/*
 	 * Reject attempts to read non-local temporary relations; we would be
@@ -773,10 +778,18 @@ ReadBufferExtended(Relation reln, ForkNumber forkNum, BlockNumber blockNum,
 	 * miss.
 	 */
 	pgstat_count_buffer_read(reln);
+	if (buffer_read_stats_hook)
+		INSTR_TIME_SET_CURRENT(stats_start);
 	buf = ReadBuffer_common(RelationGetSmgr(reln), reln->rd_rel->relpersistence,
 							forkNum, blockNum, mode, strategy, &hit);
-	if (hit)
+	if (hit == 1)
 		pgstat_count_buffer_hit(reln);
+	if (buffer_read_stats_hook)
+	{
+		INSTR_TIME_SET_CURRENT(stats_time);
+		INSTR_TIME_SUBTRACT(stats_time, stats_start);
+		buffer_read_stats_hook(reln, hit, (uint64) INSTR_TIME_GET_MICROSEC(stats_time));
+	}
 	return buf;
 }
 
@@ -795,7 +808,7 @@ ReadBufferWithoutRelcache(RelFileNode rnode, ForkNumber forkNum,
 						  BlockNumber blockNum, ReadBufferMode mode,
 						  BufferAccessStrategy strategy)
 {
-	bool		hit;
+	int			hit;
 
 	SMgrRelation smgr = smgropen(rnode, InvalidBackendId, RELPERSISTENCE_PERMANENT);
 
@@ -808,17 +821,19 @@ ReadBufferWithoutRelcache(RelFileNode rnode, ForkNumber forkNum,
 /*
  * ReadBuffer_common -- common logic for all ReadBuffer variants
  *
- * *hit is set to true if the request was satisfied from shared buffer cache.
+ * *hit is 1 for a local buffer hit, 2 for a disaggregated memory hit, 0 otherwise.
  */
 static Buffer
 ReadBuffer_common(SMgrRelation smgr, char relpersistence, ForkNumber forkNum,
 				  BlockNumber blockNum, ReadBufferMode mode,
-				  BufferAccessStrategy strategy, bool *hit)
+				  BufferAccessStrategy strategy, int *hit)
 {
 	BufferDesc *bufHdr;
 	Block		bufBlock;
 	bool		found;
 	bool		isExtend;
+	bool		needs_dm_fill = false;
+	bool		replayed = false;
 	/*
 	 * wal_redo postgres is working in single user mode, we do not need to synchronize access to shared buffer, 
 	 * so let's use local buffers instead
@@ -1003,6 +1018,9 @@ ReadBuffer_common(SMgrRelation smgr, char relpersistence, ForkNumber forkNum,
 		 * doing so defeats the 'delayed allocation' mechanism, leading to
 		 * increased file fragmentation.
 		 */
+		if (!isLocalBuf && read_buffer_hook)
+			read_buffer_hook(smgr, forkNum, blockNum, BufferDescriptorGetBuffer(bufHdr),
+							 true, &needs_dm_fill, &replayed, hit);
 	}
 	else
 	{
@@ -1014,13 +1032,20 @@ ReadBuffer_common(SMgrRelation smgr, char relpersistence, ForkNumber forkNum,
 			MemSet((char *) bufBlock, 0, BLCKSZ);
 		else
 		{
+			bool		read_handled = false;
 			instr_time	io_start,
 						io_time;
 
 			if (track_io_timing)
 				INSTR_TIME_SET_CURRENT(io_start);
 
-			smgrread(smgr, forkNum, blockNum, (char *) bufBlock);
+			if (!isLocalBuf && read_buffer_hook)
+				read_handled = read_buffer_hook(smgr, forkNum, blockNum,
+											BufferDescriptorGetBuffer(bufHdr),
+											false, &needs_dm_fill, &replayed, hit);
+
+			if (!read_handled)
+				smgrread(smgr, forkNum, blockNum, (char *) bufBlock);
 
 			if (track_io_timing)
 			{
@@ -1079,8 +1104,9 @@ ReadBuffer_common(SMgrRelation smgr, char relpersistence, ForkNumber forkNum,
 	}
 	else
 	{
-		/* Set BM_VALID, terminate IO, and wake up any waiters */
-		TerminateBufferIO(bufHdr, false, BM_VALID);
+		/* Publish the writeback reason before BM_VALID wakes waiters. */
+		pg_atomic_write_u32(&bufHdr->dm_fill_only, needs_dm_fill && !replayed);
+		TerminateBufferIO(bufHdr, false, BM_VALID | ((needs_dm_fill || replayed) ? BM_DIRTY : 0));
 	}
 
 	VacuumPageMiss++;
@@ -1433,6 +1459,7 @@ BufferAlloc(SMgrRelation smgr, char relpersistence, ForkNumber forkNum,
 	 * just like permanent relations.
 	 */
 	buf->tag = newTag;
+	pg_atomic_write_u32(&buf->dm_fill_only, 0);
 	buf_state &= ~(BM_VALID | BM_DIRTY | BM_JUST_DIRTIED |
 				   BM_CHECKPOINT_NEEDED | BM_IO_ERROR | BM_PERMANENT |
 				   BUF_USAGECOUNT_MASK);
@@ -1553,6 +1580,7 @@ retry:
 	oldFlags = buf_state & BUF_FLAG_MASK;
 	CLEAR_BUFFERTAG(buf->tag);
 	buf_state &= ~(BUF_FLAG_MASK | BUF_USAGECOUNT_MASK);
+	pg_atomic_write_u32(&buf->dm_fill_only, 0);
 	UnlockBufHdr(buf, buf_state);
 
 	/*
@@ -1634,6 +1662,7 @@ InvalidateVictimBuffer(BufferDesc *buf_hdr)
 	 */
 	CLEAR_BUFFERTAG(buf_hdr->tag);
 	buf_state &= ~(BUF_FLAG_MASK | BUF_USAGECOUNT_MASK);
+	pg_atomic_write_u32(&buf_hdr->dm_fill_only, 0);
 	UnlockBufHdr(buf_hdr, buf_state);
 
 	Assert(BUF_STATE_GET_REFCOUNT(buf_state) > 0);
@@ -1665,6 +1694,7 @@ MarkBufferDirty(Buffer buffer)
 	BufferDesc *bufHdr;
 	uint32		buf_state;
 	uint32		old_buf_state;
+	bool		was_dm_fill_only;
 
 	if (!BufferIsValid(buffer))
 		elog(ERROR, "bad buffer ID: %d", buffer);
@@ -1680,6 +1710,11 @@ MarkBufferDirty(Buffer buffer)
 	Assert(BufferIsPinned(buffer));
 	Assert(LWLockHeldByMeInMode(BufferDescriptorGetContentLock(bufHdr),
 								LW_EXCLUSIVE));
+
+	/* The exclusive content lock excludes a concurrent FlushBuffer. */
+	was_dm_fill_only = pg_atomic_read_u32(&bufHdr->dm_fill_only) != 0;
+	if (was_dm_fill_only)
+		pg_atomic_write_u32(&bufHdr->dm_fill_only, 0);
 
 	old_buf_state = pg_atomic_read_u32(&bufHdr->state);
 	for (;;)
@@ -1700,7 +1735,7 @@ MarkBufferDirty(Buffer buffer)
 	/*
 	 * If the buffer was not dirty already, do vacuum accounting.
 	 */
-	if (!(old_buf_state & BM_DIRTY))
+	if (!(old_buf_state & BM_DIRTY) || was_dm_fill_only)
 	{
 		VacuumPageDirty++;
 		pgBufferUsage.shared_blks_dirtied++;
@@ -2956,6 +2991,8 @@ FlushBuffer(BufferDesc *buf, SMgrRelation reln)
 	Block		bufBlock;
 	char	   *bufToWrite;
 	uint32		buf_state;
+	bool		dm_fill_only;
+	bool		dm_fill_handled = false;
 
 	/*
 	 * Try to start an I/O operation.  If StartBufferIO returns false, then
@@ -2988,6 +3025,7 @@ FlushBuffer(BufferDesc *buf, SMgrRelation reln)
 	 * buffer locked exclusively in all cases.
 	 */
 	recptr = BufferGetLSN(buf);
+	dm_fill_only = pg_atomic_read_u32(&buf->dm_fill_only) != 0;
 
 	/* To check if block content changes while flushing. - vadim 01/17/97 */
 	buf_state &= ~BM_JUST_DIRTIED;
@@ -3033,11 +3071,16 @@ FlushBuffer(BufferDesc *buf, SMgrRelation reln)
 	/*
 	 * bufToWrite is either the shared buffer or a copy, as appropriate.
 	 */
-	smgrwrite(reln,
-			  buf->tag.forkNum,
-			  buf->tag.blockNum,
-			  bufToWrite,
-			  false);
+	if (dm_fill_only && dm_fill_buffer_hook)
+		dm_fill_handled = dm_fill_buffer_hook(reln, buf->tag.forkNum,
+											buf->tag.blockNum, bufToWrite);
+
+	if (!dm_fill_handled)
+		smgrwrite(reln,
+				  buf->tag.forkNum,
+				  buf->tag.blockNum,
+				  bufToWrite,
+				  false);
 
 	if (track_io_timing)
 	{
@@ -4010,7 +4053,7 @@ MarkBufferDirtyHint(Buffer buffer, bool buffer_std)
 	 * data would be harmless anyway, it doesn't really matter.
 	 */
 	if ((pg_atomic_read_u32(&bufHdr->state) & (BM_DIRTY | BM_JUST_DIRTIED)) !=
-		(BM_DIRTY | BM_JUST_DIRTIED))
+		(BM_DIRTY | BM_JUST_DIRTIED) || pg_atomic_read_u32(&bufHdr->dm_fill_only))
 	{
 		XLogRecPtr	lsn = InvalidXLogRecPtr;
 		bool		dirtied = false;
@@ -4074,7 +4117,7 @@ MarkBufferDirtyHint(Buffer buffer, bool buffer_std)
 
 		Assert(BUF_STATE_GET_REFCOUNT(buf_state) > 0);
 
-		if (!(buf_state & BM_DIRTY))
+		if (!(buf_state & BM_DIRTY) || pg_atomic_read_u32(&bufHdr->dm_fill_only))
 		{
 			dirtied = true;		/* Means "will be dirtied by this action" */
 
@@ -4095,6 +4138,7 @@ MarkBufferDirtyHint(Buffer buffer, bool buffer_std)
 				PageSetLSN(page, lsn);
 		}
 
+		pg_atomic_write_u32(&bufHdr->dm_fill_only, 0);
 		buf_state |= BM_DIRTY | BM_JUST_DIRTIED;
 		UnlockBufHdr(bufHdr, buf_state);
 
@@ -4599,7 +4643,10 @@ TerminateBufferIO(BufferDesc *buf, bool clear_dirty, uint32 set_flag_bits)
 
 	buf_state &= ~(BM_IO_IN_PROGRESS | BM_IO_ERROR);
 	if (clear_dirty && !(buf_state & BM_JUST_DIRTIED))
+	{
 		buf_state &= ~(BM_DIRTY | BM_CHECKPOINT_NEEDED);
+		pg_atomic_write_u32(&buf->dm_fill_only, 0);
+	}
 
 	buf_state |= set_flag_bits;
 	UnlockBufHdr(buf, buf_state);

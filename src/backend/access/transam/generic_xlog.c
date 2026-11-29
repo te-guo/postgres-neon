@@ -538,3 +538,5 @@ generic_mask(char *page, BlockNumber blkno)
 
 	mask_unused_space(page);
 }
+
+#include "dm_generic_xlog_idx.c"

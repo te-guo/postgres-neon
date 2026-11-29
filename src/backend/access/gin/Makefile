@@ -30,3 +30,5 @@ OBJS = \
 	ginxlog.o
 
 include $(top_srcdir)/src/backend/common.mk
+
+ginxlog.o: $(srcdir)/dm_gin_xlog_idx.c $(top_srcdir)/src/include/access/dm_page_redo.h

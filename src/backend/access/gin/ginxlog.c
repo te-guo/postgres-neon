@@ -820,3 +820,5 @@ gin_mask(char *pagedata, BlockNumber blkno)
 	else if (pagehdr->pd_lower > SizeOfPageHeaderData)
 		mask_unused_space(page);
 }
+
+#include "dm_gin_xlog_idx.c"

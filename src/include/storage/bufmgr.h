@@ -61,6 +61,21 @@ struct WritebackContext;
 /* forward declared, to avoid including smgr.h here */
 struct SMgrRelationData;
 
+/* Optional shared-buffer fill path. For an extension, called after
+ * smgrextend(). Set needs_dm_fill if DM population was deferred, and
+ * replayed if local WAL replay updated the page. */
+typedef bool (*read_buffer_hook_type) (struct SMgrRelationData *smgr, ForkNumber forknum,
+									 BlockNumber blocknum, Buffer buffer, bool is_extend,
+									 bool *needs_dm_fill, bool *replayed, int *hit);
+/* hit: 0 storage, 1 local buffer, 2 extension page cache (OpenAurora). */
+typedef void (*buffer_read_stats_hook_type) (Relation reln, int hit, uint64 elapsed_us);
+/* Handle an unchanged page's DM publication. False uses normal smgrwrite. */
+typedef bool (*dm_fill_buffer_hook_type) (struct SMgrRelationData *smgr, ForkNumber forknum,
+										BlockNumber blocknum, char *buffer);
+extern PGDLLIMPORT read_buffer_hook_type read_buffer_hook;
+extern PGDLLIMPORT buffer_read_stats_hook_type buffer_read_stats_hook;
+extern PGDLLIMPORT dm_fill_buffer_hook_type dm_fill_buffer_hook;
+
 /* in globals.c ... this duplicates miscadmin.h */
 extern PGDLLIMPORT int NBuffers;
 

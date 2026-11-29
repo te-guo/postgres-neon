@@ -1189,3 +1189,5 @@ btree_mask(char *pagedata, BlockNumber blkno)
 	maskopaq->btpo_flags &= ~BTP_SPLIT_END;
 	maskopaq->btpo_cycleid = 0;
 }
+
+#include "dm_nbtxlog_idx.c"

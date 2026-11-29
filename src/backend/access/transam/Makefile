@@ -38,3 +38,5 @@ include $(top_srcdir)/src/backend/common.mk
 
 # ensure that version checks in xlog.c get recompiled when catversion.h changes
 xlog.o: xlog.c $(top_srcdir)/src/include/catalog/catversion.h
+
+generic_xlog.o: $(srcdir)/dm_generic_xlog_idx.c $(top_srcdir)/src/include/access/dm_page_redo.h

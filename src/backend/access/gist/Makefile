@@ -26,3 +26,5 @@ OBJS = \
 	gistxlog.o
 
 include $(top_srcdir)/src/backend/common.mk
+
+gistxlog.o: $(srcdir)/dm_gist_xlog_idx.c $(top_srcdir)/src/include/access/dm_page_redo.h

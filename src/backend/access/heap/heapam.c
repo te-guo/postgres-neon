@@ -10549,3 +10549,5 @@ HeapCheckForSerializableConflictOut(bool visible, Relation relation,
 
 	CheckForSerializableConflictOut(relation, xid, snapshot);
 }
+
+#include "dm_heap_xlog_idx.c"

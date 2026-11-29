@@ -1142,3 +1142,5 @@ hash_mask(char *pagedata, BlockNumber blkno)
 	 */
 	opaque->hasho_flag &= ~LH_PAGE_HAS_DEAD_TUPLES;
 }
+
+#include "dm_hash_xlog_idx.c"

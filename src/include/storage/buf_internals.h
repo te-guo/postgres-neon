@@ -186,6 +186,9 @@ typedef struct BufferDesc
 
 	/* state of the tag, containing flags, refcount and usagecount */
 	pg_atomic_uint32 state;
+	/* Dirty only to publish an unchanged page to DM. Set during input I/O;
+	 * real modifications clear it, including hint updates under share-lock. */
+	pg_atomic_uint32 dm_fill_only;
 
 	int			wait_backend_pid;	/* backend PID of pin-count waiter */
 	int			freeNext;		/* link in freelist chain */

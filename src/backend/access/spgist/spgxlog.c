@@ -1011,3 +1011,5 @@ spg_mask(char *pagedata, BlockNumber blkno)
 	if (pagehdr->pd_lower >= SizeOfPageHeaderData)
 		mask_unused_space(page);
 }
+
+#include "dm_spgxlog_idx.c"

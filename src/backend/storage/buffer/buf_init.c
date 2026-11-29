@@ -126,6 +126,7 @@ InitBufferPool(void)
 			CLEAR_BUFFERTAG(buf->tag);
 
 			pg_atomic_init_u32(&buf->state, 0);
+			pg_atomic_init_u32(&buf->dm_fill_only, 0);
 			buf->wait_backend_pid = 0;
 
 			buf->buf_id = i;

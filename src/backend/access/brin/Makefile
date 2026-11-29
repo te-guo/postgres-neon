@@ -25,3 +25,5 @@ OBJS = \
 	brin_xlog.o
 
 include $(top_srcdir)/src/backend/common.mk
+
+brin_xlog.o: $(srcdir)/dm_brin_xlog_idx.c $(top_srcdir)/src/include/access/dm_page_redo.h

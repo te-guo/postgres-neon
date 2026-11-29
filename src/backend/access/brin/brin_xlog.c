@@ -366,3 +366,5 @@ brin_mask(char *pagedata, BlockNumber blkno)
 	 */
 	BrinPageFlags(page) &= ~BRIN_EVACUATE_PAGE;
 }
+
+#include "dm_brin_xlog_idx.c"

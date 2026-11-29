@@ -694,3 +694,5 @@ gistXLogDelete(Buffer buffer, OffsetNumber *todelete, int ntodelete,
 
 	return recptr;
 }
+
+#include "dm_gist_xlog_idx.c"

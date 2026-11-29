@@ -63,6 +63,8 @@ typedef struct
 	char		compressed_page[PGLZ_MAX_BLCKSZ];
 } registered_buffer;
 
+dm_track_wal_hook_type dm_track_wal_hook = NULL;
+
 /* GUCs */
 int			max_replication_apply_lag;
 int			max_replication_flush_lag;
@@ -487,6 +489,25 @@ XLogInsert(RmgrId rmid, uint8 info)
 	XLogResetInsertion();
 
 	return EndPos;
+}
+
+/* Called with the WAL insertion lock, before publishing the record. */
+void
+DMTrackInsertedRecord(RmgrId rmid, uint8 info, XLogRecPtr start, XLogRecPtr end)
+{
+	DMWALBlock blocks[XLR_MAX_BLOCK_ID + 1];
+	int nblocks = 0;
+
+	for (int id = 0; id < max_registered_block_id; id++)
+	{
+		registered_buffer *buf = &registered_buffers[id];
+
+		if (buf->in_use)
+			blocks[nblocks++] = (DMWALBlock){buf->rnode, buf->forkno, buf->block, id};
+	}
+	/* The heap and SMGR fixed headers are the first registered data chunk. */
+	dm_track_wal_hook(rmid, info, mainrdata_len ? mainrdata_head->data : NULL,
+					  blocks, nblocks, start, end);
 }
 
 /*

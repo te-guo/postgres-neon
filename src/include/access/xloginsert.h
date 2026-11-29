@@ -42,6 +42,22 @@ extern int max_replication_apply_lag;
 extern int max_replication_flush_lag;
 extern int max_replication_write_lag;
 
+/* Physical block references before WAL encoding or after WAL decoding. */
+typedef struct DMWALBlock
+{
+	RelFileNode rnode;
+	ForkNumber	forknum;
+	BlockNumber blkno;
+	uint8		id;
+} DMWALBlock;
+
+typedef void (*dm_track_wal_hook_type)(RmgrId rmid, uint8 info, const char *data,
+									   const DMWALBlock *blocks, int nblocks,
+									   XLogRecPtr start, XLogRecPtr end);
+extern PGDLLIMPORT dm_track_wal_hook_type dm_track_wal_hook;
+extern void DMTrackInsertedRecord(RmgrId rmid, uint8 info, XLogRecPtr start, XLogRecPtr end);
+extern XLogRecPtr DMPVTInsertTarget(void);
+
 /* prototypes for public functions in xloginsert.c: */
 extern void XLogBeginInsert(void);
 extern void XLogSetRecordFlags(uint8 flags);
